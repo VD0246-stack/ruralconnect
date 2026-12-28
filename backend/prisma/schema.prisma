@@ -1,0 +1,272 @@
+// Prisma 7 schema for RuralConnect (MVP — 10 approved tables, 7 approved enums).
+// Connection URL is configured in prisma.config.ts (Prisma 7 convention).
+//
+// Notes:
+// 1. SQL CHECK constraints (cannot be expressed directly in Prisma schema) will be
+//    added in the initial SQL migration file:
+//      - profiles:        CHECK (email IS NOT NULL OR phone IS NOT NULL)
+//      - worker_profiles: CHECK (experience_years >= 0)
+//      - worker_profiles: CHECK (expected_daily_wage IS NULL OR expected_daily_wage >= 0)
+//      - worker_profiles: CHECK (service_radius_km IS NULL OR service_radius_km > 0)
+//      - jobs:            CHECK (wage_amount > 0)
+//      - jobs:            CHECK (workers_needed > 0)
+//      - jobs:            CHECK (end_date IS NULL OR end_date >= start_date)
+//      - products:        CHECK (price_per_unit > 0)
+//      - products:        CHECK (available_quantity >= 0)
+// 2. PostgreSQL Row Level Security (RLS) policies on Supabase will be defined
+//    explicitly in a separate SQL migration (enabling RLS alone creates no policies).
+// 3. profiles.id corresponds to Supabase auth.users.id. Supabase's internal auth
+//    schema is intentionally NOT managed by Prisma.
+
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "cjs"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ============================================================================
+// Approved MVP Enums (7)
+// ============================================================================
+
+enum RoleName {
+  FARMER
+  WORKER
+  CONSUMER
+  EQUIPMENT_OWNER
+  MITRA_REP
+  ADMIN
+
+  @@map("role_name")
+}
+
+enum AvailabilityStatus {
+  AVAILABLE
+  BUSY
+  UNAVAILABLE
+
+  @@map("availability_status")
+}
+
+enum WageUnit {
+  DAILY
+  HOURLY
+  TOTAL
+
+  @@map("wage_unit")
+}
+
+enum JobStatus {
+  OPEN
+  FILLED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+
+  @@map("job_status")
+}
+
+enum ApplicationStatus {
+  PENDING
+  ACCEPTED
+  REJECTED
+  WITHDRAWN
+
+  @@map("application_status")
+}
+
+enum ProductUnit {
+  KG
+  QUINTAL
+  TON
+  DOZEN
+  PIECE
+  LITER
+
+  @@map("product_unit")
+}
+
+enum ProductStatus {
+  DRAFT
+  ACTIVE
+  SOLD_OUT
+  ARCHIVED
+
+  @@map("product_status")
+}
+
+// ============================================================================
+// Approved MVP Models (10)
+// ============================================================================
+
+model Profile {
+  id                String   @id @db.Uuid
+  fullName          String   @map("full_name") @db.VarChar(120)
+  email             String?  @unique @db.VarChar(255)
+  phone             String?  @unique @db.VarChar(20)
+  avatarUrl         String?  @map("avatar_url") @db.Text
+  village           String?  @db.VarChar(120)
+  district          String   @db.VarChar(120)
+  state             String   @db.VarChar(100)
+  preferredLanguage String   @default("en") @map("preferred_language") @db.VarChar(10)
+  isVerified        Boolean  @default(false) @map("is_verified")
+  isActive          Boolean  @default(true) @map("is_active")
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt         DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  roles           UserRole[]       @relation("UserRoles")
+  assignedRoles   UserRole[]       @relation("AssignedByRoles")
+  workerProfile   WorkerProfile?
+  jobsPosted      Job[]            @relation("PostedJobs")
+  jobApplications JobApplication[] @relation("WorkerApplications")
+  products        Product[]        @relation("SellerProducts")
+
+  @@map("profiles")
+}
+
+model UserRole {
+  id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId       String   @map("user_id") @db.Uuid
+  role         RoleName
+  assignedById String?  @map("assigned_by_id") @db.Uuid
+  assignedAt   DateTime @default(now()) @map("assigned_at") @db.Timestamptz
+
+  user       Profile  @relation("UserRoles", fields: [userId], references: [id], onDelete: Cascade)
+  assignedBy Profile? @relation("AssignedByRoles", fields: [assignedById], references: [id], onDelete: SetNull)
+
+  @@unique([userId, role])
+  @@map("user_roles")
+}
+
+model Skill {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name      String   @unique @db.VarChar(80)
+  category  String?  @db.VarChar(60)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  workerSkills WorkerSkill[]
+  jobSkills    JobSkill[]
+
+  @@map("skills")
+}
+
+model WorkerProfile {
+  id                 String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId             String             @unique @map("user_id") @db.Uuid
+  bio                String?            @db.Text
+  experienceYears    Int                @default(0) @map("experience_years") @db.SmallInt
+  expectedDailyWage  Decimal?           @map("expected_daily_wage") @db.Decimal(10, 2)
+  availabilityStatus AvailabilityStatus @default(AVAILABLE) @map("availability_status")
+  serviceRadiusKm    Int?               @map("service_radius_km") @db.SmallInt
+  updatedAt          DateTime           @updatedAt @map("updated_at") @db.Timestamptz
+
+  user   Profile       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  skills WorkerSkill[]
+
+  @@map("worker_profiles")
+}
+
+model WorkerSkill {
+  id              String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  workerProfileId String @map("worker_profile_id") @db.Uuid
+  skillId         String @map("skill_id") @db.Uuid
+
+  workerProfile WorkerProfile @relation(fields: [workerProfileId], references: [id], onDelete: Cascade)
+  skill         Skill         @relation(fields: [skillId], references: [id], onDelete: Restrict)
+
+  @@unique([workerProfileId, skillId])
+  @@map("worker_skills")
+}
+
+model Job {
+  id               String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  postedById       String    @map("posted_by_id") @db.Uuid
+  title            String    @db.VarChar(160)
+  description      String    @db.Text
+  cropType         String?   @map("crop_type") @db.VarChar(80)
+  locationVillage  String?   @map("location_village") @db.VarChar(120)
+  locationDistrict String    @map("location_district") @db.VarChar(120)
+  locationState    String    @map("location_state") @db.VarChar(100)
+  wageAmount       Decimal   @map("wage_amount") @db.Decimal(10, 2)
+  wageUnit         WageUnit  @default(DAILY) @map("wage_unit")
+  workersNeeded    Int       @map("workers_needed") @db.SmallInt
+  startDate        DateTime  @map("start_date") @db.Date
+  endDate          DateTime? @map("end_date") @db.Date
+  status           JobStatus @default(OPEN)
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt        DateTime  @updatedAt @map("updated_at") @db.Timestamptz
+
+  postedBy       Profile          @relation("PostedJobs", fields: [postedById], references: [id], onDelete: Restrict)
+  requiredSkills JobSkill[]
+  applications   JobApplication[]
+
+  @@index([status, locationState, locationDistrict])
+  @@index([postedById])
+  @@map("jobs")
+}
+
+model JobSkill {
+  id      String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  jobId   String @map("job_id") @db.Uuid
+  skillId String @map("skill_id") @db.Uuid
+
+  job   Job   @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  skill Skill @relation(fields: [skillId], references: [id], onDelete: Restrict)
+
+  @@unique([jobId, skillId])
+  @@map("job_skills")
+}
+
+model JobApplication {
+  id        String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  jobId     String            @map("job_id") @db.Uuid
+  workerId  String            @map("worker_id") @db.Uuid
+  coverNote String?           @map("cover_note") @db.Text
+  status    ApplicationStatus @default(PENDING)
+  appliedAt DateTime          @default(now()) @map("applied_at") @db.Timestamptz
+  updatedAt DateTime          @updatedAt @map("updated_at") @db.Timestamptz
+
+  job    Job     @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  worker Profile @relation("WorkerApplications", fields: [workerId], references: [id], onDelete: Cascade)
+
+  @@unique([jobId, workerId])
+  @@map("job_applications")
+}
+
+model ProductCategory {
+  id   String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name String @unique @db.VarChar(80)
+  slug String @unique @db.VarChar(80)
+
+  products Product[]
+
+  @@map("product_categories")
+}
+
+model Product {
+  id                String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  sellerId          String        @map("seller_id") @db.Uuid
+  categoryId        String        @map("category_id") @db.Uuid
+  title             String        @db.VarChar(160)
+  description       String?       @db.Text
+  pricePerUnit      Decimal       @map("price_per_unit") @db.Decimal(12, 2)
+  unit              ProductUnit
+  availableQuantity Decimal       @map("available_quantity") @db.Decimal(12, 2)
+  harvestDate       DateTime?     @map("harvest_date") @db.Date
+  locationDistrict  String        @map("location_district") @db.VarChar(120)
+  locationState     String        @map("location_state") @db.VarChar(100)
+  imageUrl          String?       @map("image_url") @db.Text
+  status            ProductStatus @default(ACTIVE)
+  createdAt         DateTime      @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt         DateTime      @updatedAt @map("updated_at") @db.Timestamptz
+
+  seller   Profile         @relation("SellerProducts", fields: [sellerId], references: [id], onDelete: Restrict)
+  category ProductCategory @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+
+  @@index([status, categoryId, locationState, locationDistrict])
+  @@index([sellerId])
+  @@map("products")
+}
